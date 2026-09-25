@@ -687,26 +687,29 @@ def inject_new_comments_from_env(agent: Any) -> bool:
         return False
 
 
+def _slim_show_payload(payload: dict[str, Any], events_total: int) -> dict[str, Any]:
+    """Trim a full kanban_show payload for the default (slim) response.
+
+    Pure: takes and returns plain data, so every rule below is unit-testable
+    without a board. ``events_total`` is the untruncated event count (the
+    caller already capped ``payload["events"]`` at 50)."""
+    slim = dict(payload)
+    slim["task"] = {k: v for k, v in payload["task"].items() if k != "body"}
+    return slim
+
+
 # --- Handlers ---
 
 @_kanban_handler("kanban_show")
 def _handle_show(args: dict, **kw) -> str:
-    """Full task state: row, parents, children, comments, runs, last 50 events."""
-    tid = _default_task_id(args.get("task_id"))
-    if not tid:
-        # No dispatcher task in scope and no explicit id: the caller asked "what
-        # should I be looking at". A chat profile cannot set HERMES_KANBAN_TASK,
-        # so an error naming the env var is dead end (#91431) — answer instead.
-        return json.dumps({
-            "current_task": None,
-            "hint": (
-                "No dispatcher-assigned task in this session, so there is no "
-                "task to show by default. Call kanban_list to see task ids on "
-                "the board, then kanban_show(task_id=<id>) for full state."),
-        })
+    """Task state. Trimmed by default (see ``_slim_show_payload``);
+    ``full=true`` returns the complete state, byte-identical to what this
+    tool returned before the trim existed."""
+    tid = _require_task_id(args)
+    full = _parse_bool_arg(args, "full")
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
-        shown = {
+        payload = {
             "task": _fields(task, _TASK_FIELDS),
             "parents": kb.parent_ids(conn, tid),
             # Non-terminal parents; on a running card this means the dependency
@@ -720,11 +723,16 @@ def _handle_show(args: dict, **kw) -> str:
             "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
             # Same string build_worker_context hands the dispatcher at spawn time.
             "worker_context": kb.build_worker_context(conn, tid)}
-        result = json.dumps(shown)
-        if len(result) > DEFAULT_RESULT_SIZE_CHARS:
-            # Every long field is in here twice; the context's copy is the one to shorten.
-            result = json.dumps({**shown, "worker_context": kb.build_worker_context(conn, tid, compact=True)})
-        return result
+        def dump(build) -> str:
+            result = json.dumps(build(payload))
+            if len(result) > DEFAULT_RESULT_SIZE_CHARS:
+                # Every long field is in here twice; the context's copy is the one to shorten.
+                result = json.dumps(build({**payload, "worker_context": kb.build_worker_context(conn, tid, compact=True)}))
+            return result
+
+        if full:
+            return dump(lambda shown: shown)
+        return dump(lambda shown: _slim_show_payload(shown, len(kb.list_events(conn, tid))))
 
 
 @_kanban_handler("kanban_list")
