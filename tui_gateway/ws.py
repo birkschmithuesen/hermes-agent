@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable
 
 from tui_gateway import server
+from agent.session_source import WING_SOURCE
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
@@ -997,6 +998,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
             **({"session_authority": True, "reply_surface": True} if authority_connection is not None else {}),
             **({"observe_computer": True} if getattr(authority_connection, "native_owner", False) is True else {}),
+            "session_sources": [WING_SOURCE],
         }
         if transport.host_scoped:
             # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.
