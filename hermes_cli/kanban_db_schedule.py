@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 import sqlite3
 from typing import Any, Optional
@@ -156,6 +157,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
 def schedule_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     expected_run_id: Optional[int] = None, until: Optional[str] = None,
+    author: Optional[str] = None,
 ) -> bool:
     """Park in ``scheduled`` (waiting on time, not a human; not dispatchable).
 
@@ -167,6 +169,7 @@ def schedule_task(
     write, so the caller learns its park would have had no timer."""
     from hermes_cli import kanban_db as _kb
 
+    who = author or os.environ.get("HERMES_PROFILE")
     deadline = resolve_deadline(reason, until)
     with _kb.write_txn(conn):
         params: list[Any] = [deadline, task_id]
@@ -189,5 +192,8 @@ def schedule_task(
             conn, task_id, outcome="scheduled", status="scheduled", summary=reason, synthesize=bool(reason),
         )
         extra = {"scheduled_until": deadline} if deadline is not None else {}
-        _kb._append_event(conn, task_id, "scheduled", {"reason": reason, **extra}, run_id=run_id)
+        payload = {"reason": reason, **extra}
+        if who:
+            payload["author"] = who
+        _kb._append_event(conn, task_id, "scheduled", payload, run_id=run_id)
         return True
