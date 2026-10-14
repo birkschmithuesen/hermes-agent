@@ -90,6 +90,9 @@ class GatewayReadyPayload(Payload):
     #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
     #: ``max_bytes``. Absent on an owner that would refuse those keys.
     replay_paging: bool | None = None
+    #: Session ``source`` values this backend handles beyond the env default (``["wing"]``): a client sends
+    #: its own source only when listed here, so an older backend never sees an unknown surface.
+    session_sources: list[str] | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
