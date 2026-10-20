@@ -569,8 +569,7 @@ class NoCommittedEnvironment(RuntimeError):
     selected one is built for another Python."""
 
 
-def _require_own_dependencies(project_root: Path,
-                              reason: str = "no dependency environment is committed for this install") -> None:
+def _require_own_dependencies(project_root: Path, reason: str | None = None) -> None:
     """With nothing committed it can load, an interpreter keeps the packages it booted with.
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
@@ -581,7 +580,9 @@ def _require_own_dependencies(project_root: Path,
     if sys.prefix != sys.base_prefix:
         return  # a venv interpreter (developer .venv, test env) carries its own packages
     if Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
-        raise NoCommittedEnvironment(reason)
+        raise NoCommittedEnvironment(
+            reason or f"no dependency environment is committed for this install ({Path(project_root).resolve()})"
+        )
 
 
 def _foreign_python(environment: Path) -> tuple[int, int] | None:
