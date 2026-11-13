@@ -9961,6 +9961,7 @@
               "cli",
               "tui",
               "gui",
+              "wing",
               "acp",
               "tool",
               "oneshot"
