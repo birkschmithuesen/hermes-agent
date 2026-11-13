@@ -1638,7 +1638,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
         _build_started = time.monotonic()
         agent, reused_cached_agent = self._resolve_turn_agent(
-            turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
+            turn_route, policy.agent_platform if policy else platform_key, combined_ephemeral, max_iterations,
+            reasoning_config, pr,
         )
         turn_trace_span("agent_build", _build_started, agent="cached" if reused_cached_agent else "built")
         turn_trace_mark("agent_ready")
