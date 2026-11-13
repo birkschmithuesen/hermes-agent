@@ -155,7 +155,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
         provider_data_collection=pr.get('data_collection'),
         openrouter_min_coding_score=coding_score_floor(None, config, policy),
         # Its own session in the owning profile's store, like the sidecar's ``bg_*`` rows.
-        session_id=task_id, platform=policy.platform, persistence=authority.persistence,
+        session_id=task_id, platform=policy.agent_platform, persistence=authority.persistence,
         fallback_model=refresh_fallback() if callable(refresh_fallback) else None,
         load_soul_identity=not policy.ignore_rules, skip_memory=policy.ignore_rules,
         skip_memory_prompt=policy.ignore_rules,
