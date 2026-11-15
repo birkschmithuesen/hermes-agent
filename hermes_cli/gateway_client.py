@@ -315,7 +315,7 @@ _BINDING_REJECTED = "PermissionError: bootstrap binding rejected"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False, via=None) -> str:
+                    refuse_restart_wait=False, via=None, timeout: float = 5) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import DiscoveryError, _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -328,7 +328,7 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
               **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
-    answer = private_control_query(home, request)
+    answer = private_control_query(home, request, timeout=timeout)
     refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
     if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
@@ -336,7 +336,8 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
         for name in newer:
             del params[name]
         answer = private_control_query(home, json.dumps(
-            {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
+            {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n",
+            timeout=timeout)
     reply = json.loads(answer.split(b"\n", 1)[0])
     if isinstance(reply, dict) and reply.get("error") == _BINDING_REJECTED:
         # The owner does not serve this profile (a parked or standalone one): its final answer,
