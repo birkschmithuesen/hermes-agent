@@ -124,7 +124,8 @@ def check_respawn_guard(
     #    as ``claude auth status`` (#117097).
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
-    if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
+    if (err and latest_outcome not in ("crashed", "update_drain") and not infrastructure
+            and _RESPAWN_BLOCKER_RE.search(err)):
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL
