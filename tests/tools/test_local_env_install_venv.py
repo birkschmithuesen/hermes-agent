@@ -15,15 +15,15 @@ hashes the wrong path and the lookup always misses.
 import os
 from pathlib import Path
 
-from tools.environments import local
-from tools.environments import local_pythonpath as pp
+from terminal_backends import local
+from terminal_backends import local_pythonpath as pp
 
 
 def _build_install_env_layout(tmp_path: Path) -> tuple[Path, Path]:
     """``installs/<key>/environments/<key>/{workspace,venv}``, matching the real layout.
     Returns (fake module __file__ inside workspace, the venv's site-packages dir)."""
     env_dir = tmp_path / "installs" / "f50c1716a335bc71" / "environments" / "9c91c54e56c8c630"
-    module_file = env_dir / "workspace" / "tools" / "environments" / "local_pythonpath.py"
+    module_file = env_dir / "workspace" / "terminal_backends" / "local_pythonpath.py"
     module_file.parent.mkdir(parents=True)
     module_file.write_text("", encoding="utf-8")
     venv = env_dir / "venv"
