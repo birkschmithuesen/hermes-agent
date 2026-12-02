@@ -94,7 +94,7 @@ def _editable_workspace_venv() -> Path | None:
     here = Path(__file__).resolve()
     try:
         workspace, env_dir, environments_dir, installs_dir = (
-            here.parents[2], here.parents[3], here.parents[4], here.parents[6])
+            here.parents[1], here.parents[2], here.parents[3], here.parents[5])
     except IndexError:
         return None
     if workspace.name != "workspace" or environments_dir.name != "environments" or installs_dir.name != "installs":
