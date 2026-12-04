@@ -17,6 +17,12 @@ from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
 from pm.runtime import is_runtime, runtime_command, runtime_environment
 from pm.worker_operations import OPERATIONS
 
+# A lazy/on-demand request (not explicit(ly) started by the user, e.g. via
+# `hermes pm install`) must never hang an agent turn forever: bound the wait
+# on the worker's response. An explicit install keeps the caller's own
+# patience (no deadline here) since a human is watching it run.
+DEFAULT_LAZY_REQUEST_DEADLINE = 120.0
+
 
 def _missing_or_refuse(name):
     from pm.install import _refuse_lazy, current_target, is_installed, lazy_installs_allowed
@@ -180,8 +186,16 @@ def one_worker():
             session.close()
 
 
-def _exchange(process, message, *, callbacks, pause_event):
-    """Send *message* to *process* and serve its callbacks until its result: ``(response, callback error)``."""
+def _exchange(process, message, *, callbacks, pause_event, deadline=None):
+    """Send *message* to *process* and serve its callbacks until its result: ``(response, callback error)``.
+
+    ``deadline`` bounds the *whole* exchange (wall-clock seconds) for a
+    non-explicit (lazy/on-demand) request: an egress-blocked download can
+    otherwise retry inside the worker for minutes while this thread sits in
+    an unbounded ``readline()``, hanging whatever turn/caller is waiting on
+    it. ``None`` (the default, used by explicit installs) waits forever, as
+    before — a human running `hermes pm install` keeps their own patience.
+    """
     request_id = message["id"]
     assert process.stdin is not None and process.stdout is not None
     writer = process.stdin
@@ -206,14 +220,37 @@ def _exchange(process, message, *, callbacks, pause_event):
                     return  # The final response may already be on its way.
                 return
 
+    # ``readline()`` has no timeout, so the deadline is enforced by killing the worker: its stdout
+    # then closes and the blocked ``readline()`` returns EOF. No reader thread is involved, so
+    # nothing outlives the exchange to steal a later request's response line on a shared worker
+    # (``one_worker()``). The caller discards a worker that died mid-request, so the next request
+    # starts a fresh one.
+    expired = threading.Event()
+
+    def expire():
+        expired.set()
+        process.kill()
+
+    timer = None
+    if deadline is not None:
+        timer = threading.Timer(deadline, expire)
+        timer.daemon = True
+
     try:
         send(message)
         if pause_event is not None:
             monitor = threading.Thread(target=watch_pause, daemon=True)
             monitor.start()
+        if timer is not None:
+            timer.start()
         while True:
             line = process.stdout.readline()
             if not line:
+                if expired.is_set():
+                    raise InstallError(
+                        "pm", f"timed out after {deadline:g}s",
+                        "the request is retried lazily on demand; run `hermes pm install "
+                        "<name>` explicitly to wait it out, or check network/egress access")
                 raise InstallError("pm", "worker exited without a result", "check the worker diagnostics on stderr")
             response = json.loads(line)
             if response["id"] != request_id:
@@ -230,12 +267,18 @@ def _exchange(process, message, *, callbacks, pause_event):
                 send({"type": "callback_result", "call": response["call"],
                       "error": f"{type(exc).__name__}: {exc}"})
     finally:
+        if timer is not None:
+            timer.cancel()
         stopped.set()
         if monitor is not None:
             monitor.join()
 
 
-def _request(operation, arguments, *, callbacks=None, pause_event=None, project_root=None):
+def _request(operation, arguments, *, callbacks=None, pause_event=None, project_root=None, deadline=None):
+    """Dispatch to the worker and wait for its result.
+
+    ``deadline`` is forwarded to :func:`_exchange` (see its docstring).
+    """
     from pm import receipt
     from pm.registry import package_definitions
 
@@ -267,7 +310,8 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
             message["environment"] = environment
             process = session.process(command, environment)
             try:
-                response, callback_error = _exchange(process, message, callbacks=callbacks, pause_event=pause_event)
+                response, callback_error = _exchange(process, message, callbacks=callbacks,
+                                                      pause_event=pause_event, deadline=deadline)
             except BaseException:
                 session.close(terminate=True)  # mid-request: its protocol state is unknown
                 raise
@@ -276,7 +320,7 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
                                   text=True, encoding="utf-8", env=environment) as process:
                 try:
                     response, callback_error = _exchange(process, message, callbacks=callbacks,
-                                                         pause_event=pause_event)
+                                                         pause_event=pause_event, deadline=deadline)
                     process.stdin.close()
                     if process.wait(timeout=5):
                         raise InstallError("pm", "worker exited unsuccessfully")
@@ -318,7 +362,8 @@ def ensure(name, *, base_env=None, explicit=False, verify=True, progress=None, p
             done, total, {key: [tuple(row) for row in rows] for key, rows in ranges.items()})
     # The worker's default is verify=True: only a lowered check travels in the request.
     _request("ensure", {"name": name, "explicit": explicit, **({} if verify else {"verify": False})},
-             callbacks=callbacks, pause_event=pause_event)
+             callbacks=callbacks, pause_event=pause_event,
+             deadline=None if explicit else DEFAULT_LAZY_REQUEST_DEADLINE)
     return Runner(name, env_for(name, base_env=base_env))
 
 
