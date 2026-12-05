@@ -67,10 +67,13 @@ def _prepare_connection_retirement():
 # shared lock (see hermes_cli/sqlite_safe_read.py) so another process can treat this writer as
 # dead and rerun WAL-index recovery underneath it.  So the probe preads through a per-path fd
 # cached for the life of the process (opening never cancels locks).  When the path is re-pointed
-# at a new inode (the very replacement this probe detects) the stale fd is RETIRED, never closed
-# — closing it would cancel the live connection's locks.  Replacements are rare and halt writes.
-# close_all_under (persistence.sqlite._registry) closes a home's probes, but only once no other
-# descriptor in the process is open on the inode: the only lock-safe time to close.
+# at a new inode (the very replacement this probe detects) the stale fd is closed as soon as
+# inodes_with_other_descriptors proves no other descriptor in this process still holds the old
+# inode — closing it before that is proven would risk cancelling a live connection's locks.  When
+# that cannot be proven (fd table unreadable, or the scan times out), the fd is RETIRED instead,
+# never closed.  Replacements are rare and halt writes.  close_all_under
+# (persistence.sqlite._registry) closes a home's probes the same lock-safe way, once no other
+# descriptor in the process is open on the inode.
 _HEADER_PROBE_LOCK = threading.Lock()
 # close_header_probe_if_unchanged runs while _live_lock is held (offline_file_access), and a
 # collection can finalize an unclosed SessionDB inside _pread_db_range (which holds this lock),
@@ -79,7 +82,9 @@ _HEADER_PROBE_LOCK = threading.Lock()
 # cycle in the rare contend-with-GC case; this path is unserve / delete / restore, never a hot path.
 _HEADER_PROBE_LOCK_TIMEOUT = 0.1
 _HEADER_PROBE_FDS: dict[str, tuple[int, int, int]] = {}  # key -> (fd, dev, ino)
-_RETIRED_HEADER_PROBE_FDS: list[int] = []  # intentionally never closed
+# fds whose close-safety could not be proven (another descriptor still held the inode, the fd
+# table was unreadable, or the scan timed out); intentionally never closed afterwards.
+_RETIRED_HEADER_PROBE_FDS: list[int] = []
 _FTS_TABLE_NAMES = ("messages_fts", "messages_fts_trigram")
 
 
@@ -144,10 +149,36 @@ def _chmod_pinned_inode(path: Path, mode: int) -> None:
         os.chmod(path, mode, follow_symlinks=False)
 
 
+def _retire_or_close_stale_header_probe_fd(fd: int, identity: tuple[int, int]) -> None:
+    """Close *fd* (the probe of an inode the cache no longer points at, provisionally placed on
+    ``_RETIRED_HEADER_PROBE_FDS`` by the caller) once it is proven lock-safe; otherwise leave it
+    on that never-closed list.
+
+    *fd* must already be on ``_RETIRED_HEADER_PROBE_FDS`` when this runs, so
+    :func:`inodes_with_other_descriptors`'s scan treats it as a harmless probe rather than as
+    "another descriptor" holding its own identity — without that, the fd would always appear to
+    be its own other holder and never close.
+
+    Must run with ``_HEADER_PROBE_LOCK`` already released: the safety check is
+    :func:`inodes_with_other_descriptors`, which itself takes that same (non-reentrant) lock to
+    copy the probe-fd set. Calling it while the lock is still held would make every single inode
+    replacement wait out the full ``_HEADER_PROBE_LOCK_TIMEOUT`` for nothing.
+    """
+    held = inodes_with_other_descriptors({identity})
+    if held is not None and identity not in held:
+        with _HEADER_PROBE_LOCK:
+            with contextlib.suppress(ValueError):
+                _RETIRED_HEADER_PROBE_FDS.remove(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    # Else: another descriptor in this process still holds the old inode (closing would cancel
+    # its POSIX locks too), or the scan could not prove it within the timeout — fd stays retired.
+
+
 def _pread_db_range(db_path: Path, offset: int, length: int) -> Optional[bytes]:
-    """Lock-safe raw read of a possibly-live SQLite database: POSIX preads from a cached,
-    never-closed fd (rebound when the path names a new inode); Windows reads plainly, since
-    advisory-lock cancellation is a POSIX-only hazard."""
+    """Lock-safe raw read of a possibly-live SQLite database: POSIX preads from a cached fd
+    (rebound, and the old one closed once proven lock-safe, when the path names a new inode);
+    Windows reads plainly, since advisory-lock cancellation is a POSIX-only hazard."""
     from persistence.sqlite._state.repair import _IS_WINDOWS
     if _IS_WINDOWS:
         with contextlib.suppress(OSError), db_path.open("rb") as handle:
@@ -159,26 +190,36 @@ def _pread_db_range(db_path: Path, offset: int, length: int) -> Optional[bytes]:
         st = os.stat(db_path)
     except OSError:
         return None
+    stale: Optional[tuple[int, tuple[int, int]]] = None
+    result: Optional[bytes] = None
     with _HEADER_PROBE_LOCK:
         cached = _HEADER_PROBE_FDS.get(key)
         if cached is not None and (cached[1], cached[2]) != (st.st_dev, st.st_ino):
-            # Path re-pointed at a new file. Retire (never close) the old fd.
-            _RETIRED_HEADER_PROBE_FDS.append(_HEADER_PROBE_FDS.pop(key)[0])
+            # Path re-pointed at a new file. Provisionally retire the old fd (so a concurrent
+            # scan sees it as a harmless probe, not as some other holder of its own identity);
+            # _retire_or_close_stale_header_probe_fd below closes it once proven lock-safe.
+            old_fd, old_dev, old_ino = _HEADER_PROBE_FDS.pop(key)
+            _RETIRED_HEADER_PROBE_FDS.append(old_fd)
+            stale = (old_fd, (old_dev, old_ino))
             cached = None
         if cached is None:
             try:
                 fd = os.open(db_path, os.O_RDONLY)
             except OSError:
-                return None
-            try:
-                fst = os.fstat(fd)
-            except OSError:
-                _RETIRED_HEADER_PROBE_FDS.append(fd)
-                return None
-            cached = _HEADER_PROBE_FDS[key] = (fd, fst.st_dev, fst.st_ino)
-        with contextlib.suppress(OSError):
-            return os.pread(cached[0], length, offset)
-    return None
+                fd = None
+            else:
+                try:
+                    fst = os.fstat(fd)
+                except OSError:
+                    _RETIRED_HEADER_PROBE_FDS.append(fd)
+                else:
+                    cached = _HEADER_PROBE_FDS[key] = (fd, fst.st_dev, fst.st_ino)
+        if cached is not None:
+            with contextlib.suppress(OSError):
+                result = os.pread(cached[0], length, offset)
+    if stale is not None:
+        _retire_or_close_stale_header_probe_fd(*stale)
+    return result
 
 
 def header_probes_under(root: Path) -> dict[str, tuple[int, int, int]]:
