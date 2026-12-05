@@ -573,6 +573,58 @@ def test_active_pr_guard_holds_through_same_profile_reassign_and_unassign(
         assert kbd.check_respawn_guard(conn, tid) is None
 
 
+def test_active_pr_guard_lifts_for_prestaged_pr_comment_on_never_run_card(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A generator can pre-stage a PR-URL comment on a card before it is ever
+    claimed (e.g. a merge/closer card the coder of its parent wrote the draft
+    PR link onto). That comment is authored by neither the card's assignee
+    nor anyone it was ever assigned to — it cannot be "a prior worker of THIS
+    card already opened a PR", so it must not hold the card forever."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(cfgmod, "load_config", lambda *a, **k: {})
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="merge the PR", assignee="merger")
+        kb.add_comment(
+            conn, tid, author="coder",
+            body="draft PR https://github.com/example/repo/pull/44",
+        )
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+        res = kbd.dispatch_once(conn, dry_run=True)
+        assert tid in [s[0] for s in res.spawned]
+
+
+def test_active_pr_guard_holds_for_already_claimed_card_with_later_foreign_pr_comment(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The never-claimed-card exception (previous test) must not reach a card
+    that HAS already been claimed. A card claimed once (a ``task_runs`` row
+    exists) and then never reassigned is still guarded by ``active_pr`` even
+    when the newest PR-URL comment is authored by a third party after the
+    claim — that comment looks exactly like a pre-staged one by author, but
+    the card is not "never run": a worker already took it, so a duplicate
+    PR is the real risk #111910 guards against."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(cfgmod, "load_config", lambda *a, **k: {})
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="already claimed", assignee="dev")
+        assert kb.claim_task(conn, tid) is not None
+        kb.add_comment(
+            conn, tid, author="some-other-bot",
+            body="Opened https://github.com/example/repo/pull/44 for review.",
+        )
+        assert kbd.check_respawn_guard(conn, tid) == "active_pr"
+
+
 def test_active_pr_guard_lifts_for_implementer_after_changes_requested(
     kanban_home: Path,
 ) -> None:
@@ -639,7 +691,6 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
     import hermes_cli.config as cfgmod
     import hermes_cli.profiles as profmod
 
-    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
     monkeypatch.setattr(
         cfgmod,
         "load_config",
@@ -651,12 +702,16 @@ def test_review_dispatch_preserves_task_skills_and_adds_reviewer_skill(
         captured.append(list(task.skills or []))
 
     with kbc.connect() as conn:
+        # Create before faking profile existence: the create-time skill check
+        # fails open for an unresolvable assignee profile, while dispatch below
+        # still needs the reviewer profile to look present.
         task_id = kb.create_task(
             conn,
             title="domain review",
             assignee="reviewer",
             skills=["domain-specific-review"],
         )
+        monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
         implementation = kb.claim_task(conn, task_id)
         assert implementation is not None
         assert kb.request_review(
