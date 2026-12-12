@@ -1542,7 +1542,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         stream_consumer, stream_delta_cb, interim_cb, want_interim = self._setup_stream_consumer(platform_key)
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
         agent, reused_cached_agent = self._resolve_turn_agent(
-            turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
+            turn_route, policy.agent_platform if policy else platform_key, combined_ephemeral, max_iterations,
+            reasoning_config, pr,
         )
         agent._pre_agent_fallback = bool(pending_fallback_notice)
         agent._pre_agent_primary_route = primary_route
