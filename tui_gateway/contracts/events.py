@@ -78,6 +78,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: Session ``source`` values this backend handles beyond the env default (``["wing"]``): a client sends
+    #: its own source only when listed here, so an older backend never sees an unknown surface.
+    session_sources: list[str] | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
