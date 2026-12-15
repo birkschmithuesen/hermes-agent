@@ -291,6 +291,33 @@ def test_two_spellings_of_one_path_do_not_pin_each_other(tmp_path):
 
 
 @pytest.mark.platforms("posix")
+def test_pread_db_range_closes_stale_probe_fd_on_inode_replacement(tmp_path):
+    """VACUUM INTO / repair / recovery replace state.db at the same path with a new inode.
+
+    Regression guard for the retired-fd leak: before the fix, the old probe fd was pushed onto
+    _RETIRED_HEADER_PROBE_FDS and never closed, so the process's open-fd count grew by one on
+    every such replacement forever. It must now close once nothing else in the process still
+    holds the old inode.
+    """
+    db_path = tmp_path / "state.db"
+    db_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+
+    assert dbfile._pread_db_range(db_path, 0, 16) == b"SQLite format 3\x00"
+    old_fd = dbfile._HEADER_PROBE_FDS[str(db_path)][0]
+    retired_before = len(dbfile._RETIRED_HEADER_PROBE_FDS)
+
+    replacement = tmp_path / "state.db.new"
+    replacement.write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+    os.replace(replacement, db_path)  # simulated VACUUM INTO: a new inode at the same path
+
+    assert dbfile._pread_db_range(db_path, 0, 16) == b"SQLite format 3\x00"
+
+    assert not _is_open(old_fd), "the stale probe fd from the replaced inode was never closed"
+    assert len(dbfile._RETIRED_HEADER_PROBE_FDS) == retired_before, (
+        "nothing else in the process held the old inode, so it should not have been retired")
+
+
+@pytest.mark.platforms("posix")
 def test_close_all_under_does_not_block_on_a_held_probe_lock(tmp_path, monkeypatch):
     """The second scan runs while ``offline_file_access`` holds ``_live_lock``, so it must never
     wait unbounded on ``_HEADER_PROBE_LOCK``: a writer holding that lock in ``_pread_db_range`` can
