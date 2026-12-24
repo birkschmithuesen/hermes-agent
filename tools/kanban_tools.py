@@ -784,9 +784,9 @@ def _slim_task_body_note(body: Optional[str], context: str) -> str:
     if not body:
         return "task has no body"
     if len(body) > _CTX_MAX_BODY_BYTES and body not in context:
-        return (f"omitted here — worker_context's '## Body' is truncated to "
-                f"{_CTX_MAX_BODY_BYTES} of {len(body)} chars; call "
-                f"kanban_show(full=true) for the whole body")
+        return (f"worker_context's '## Body' is truncated to {_CTX_MAX_BODY_BYTES} of "
+                f"{len(body)} chars; the whole body stays in task.body (also in "
+                f"kanban_show(full=true))")
     return "omitted here — rendered in worker_context under '## Body'"
 
 
@@ -808,7 +808,11 @@ def _slim_show_payload(
     runs, rate_limited = _slim_runs(payload["runs"])
     events = _slim_events(all_events)
     slim = dict(payload)
-    slim["task"] = {k: v for k, v in payload["task"].items() if k != "body"}
+    # A capped context points back at kanban_show for the full text: keep the body then.
+    from hermes_cli.kanban_db_context import _CTX_MAX_BODY_BYTES
+    body = (payload["task"].get("body") or "").strip()
+    cut = len(body) > _CTX_MAX_BODY_BYTES and body not in payload["worker_context"]
+    slim["task"] = {k: v for k, v in payload["task"].items() if cut or k != "body"}
     slim["events"] = events
     slim["runs"] = runs
     # Only strip a section the renderer can actually have produced; otherwise
