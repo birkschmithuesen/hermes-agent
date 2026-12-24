@@ -777,13 +777,13 @@ def _strip_context_sections(text: str, headings: frozenset[str]) -> str:
     return "".join(out)
 
 
-def _slim_task_body_note(body: Optional[str]) -> str:
+def _slim_task_body_note(body: Optional[str], context: str) -> str:
     """Where the omitted ``task.body`` went — and whether it got there whole."""
     from hermes_cli.kanban_db_context import _CTX_MAX_BODY_BYTES
     body = (body or "").strip()
     if not body:
         return "task has no body"
-    if len(body) > _CTX_MAX_BODY_BYTES:
+    if len(body) > _CTX_MAX_BODY_BYTES and body not in context:
         return (f"omitted here — worker_context's '## Body' is truncated to "
                 f"{_CTX_MAX_BODY_BYTES} of {len(body)} chars; call "
                 f"kanban_show(full=true) for the whole body")
@@ -822,7 +822,7 @@ def _slim_show_payload(
         payload["worker_context"], frozenset(omitted))
     slim["slim"] = {
         "hint": "trimmed view; call kanban_show(full=true) for the untrimmed payload",
-        "task_body": _slim_task_body_note(payload["task"].get("body")),
+        "task_body": _slim_task_body_note(payload["task"].get("body"), payload["worker_context"]),
         "runs_total": len(payload["runs"]), "runs_shown": len(runs),
         "rate_limited": rate_limited,
         "events_total": len(all_events), "events_shown": len(events),
