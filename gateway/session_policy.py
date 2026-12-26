@@ -1184,7 +1184,7 @@ _POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy))
 _REQUIRED_POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy)
                                     if field.default is MISSING and field.default_factory is MISSING)
 # The creation label a peer-refreshed ``local`` receipt came from, read back from the platform it kept.
-_LABEL_FOR_PLATFORM = {SURFACES[label]: label for label in STORED_AS_LOCAL}
+_LABEL_FOR_PLATFORM = {SURFACES[label]: label for label in STORED_AS_LOCAL - {'wing'}}  # desktop -> gui
 _ADOPTED_KEY_SETS: set = set()
 
 
