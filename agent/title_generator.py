@@ -462,6 +462,8 @@ def derive_title(user_message: str, title_preview: str | None = None) -> Optiona
         return None
     opening = label_without_leading_references(build_title_input(user_message, title_preview))
     line = " ".join(_opening_line(opening).split())
+    # Before truncation, so the cut cannot leave a fragment of a secret that no longer matches a pattern.
+    line = _redact_title(line)
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")
