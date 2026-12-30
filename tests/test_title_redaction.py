@@ -109,10 +109,13 @@ class TestInstantTitleRedaction:
     def test_keylike_value_crossing_truncation_leaves_no_fragment(self):
         from agent.title_generator import derive_title
 
+        # No space before the key, and the 48-char cut keeps only 15 characters after "sk-": too few
+        # for the key pattern to match, so only redacting before the cut avoids a leaked fragment.
         secret = "sk-" + "a1B2c3D4" * 5
-        title = derive_title("please use this key " + secret + " for the setup")
+        title = derive_title("x" * 29 + "=" + secret)
         assert "sk-" not in title
         assert "a1B2c3D4" not in title
+        assert "[REDACTED]" in title
 
     def test_harmless_title_unchanged(self):
         from agent.title_generator import derive_title
