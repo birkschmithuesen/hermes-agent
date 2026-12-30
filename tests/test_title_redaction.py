@@ -94,3 +94,39 @@ class TestGenerateTitleAppliesRedaction:
         ):
             title = generate_title("help me fix this import")
         assert title == "Debugging Python Import Errors"
+
+
+class TestInstantTitleRedaction:
+    """derive_title (instant / subagent / generate_title fallback) redacts before truncation."""
+
+    def test_secret_context_value_redacted(self):
+        from agent.title_generator import derive_title
+
+        title = derive_title("password: Beispiel-Nur-Test-123")
+        assert "Beispiel-Nur-Test-123" not in title
+        assert "[REDACTED]" in title
+
+    def test_keylike_value_crossing_truncation_leaves_no_fragment(self):
+        from agent.title_generator import derive_title
+
+        secret = "sk-" + "a1B2c3D4" * 5
+        title = derive_title("please use this key " + secret + " for the setup")
+        assert "sk-" not in title
+        assert "a1B2c3D4" not in title
+
+    def test_harmless_title_unchanged(self):
+        from agent.title_generator import derive_title
+
+        assert derive_title("Fix the login page layout") == "Fix the login page layout"
+
+    def test_apply_instant_title_stores_redacted(self):
+        from agent.title_generator import apply_instant_title
+
+        db = MagicMock()
+        db.get_session_title_source.return_value = None
+        stored = apply_instant_title(db, "sess-1", "password: Beispiel-Nur-Test-123")
+        assert stored is not None
+        assert "Beispiel-Nur-Test-123" not in stored
+        written = db.set_auto_title.call_args.args[1]
+        assert "Beispiel-Nur-Test-123" not in written
+        assert "[REDACTED]" in written

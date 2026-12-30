@@ -447,6 +447,8 @@ def derive_title(user_message: str, title_preview: str | None = None) -> Optiona
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
     line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
+    # Before truncation, so the cut cannot leave a fragment of a secret that no longer matches a pattern.
+    line = _redact_title(line)
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")
