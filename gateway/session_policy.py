@@ -137,8 +137,10 @@ _ROUTE_POLICY: ContextVar = ContextVar('local_session_route_policy', default=Non
 _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (policy, live) for a turn
 # Creation label -> agent surface. ``tool`` (third-party integrations, ``hermes chat --source tool``) and
 # ``oneshot`` (finite ``chat -q`` / ``-z`` runs) run as the CLI but keep their own stored label, so human
-# pickers hide them (INTERNAL_LISTING_SOURCES).
-SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 'cli', 'oneshot': 'cli'}
+# pickers hide them (INTERNAL_LISTING_SOURCES). ``wing`` (the Wing phone client) is the Desktop chat
+# surface; only its agent's platform hint differs (``LocalSessionPolicy.agent_platform``).
+SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'wing': 'desktop', 'acp': 'acp', 'tool': 'cli',
+            'oneshot': 'cli'}
 # Other names wire clients send on ``session.create`` for the ``gui`` surface: ``desktop`` is its platform
 # name (SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile clients send (#143653).
 # Both are created as ``gui``, so they grant nothing ``gui`` does not; any other label is still refused.
@@ -167,11 +169,13 @@ def created_surface(label):
     return SURFACES[label] if label in STORED_AS_LOCAL else label
 
 
-# Policy label and agent surface for one conversation, keyed by either name: ``--source gui``
-# and ``--source desktop`` are the same rows. ``tool`` and ``oneshot`` are not aliases of
-# ``cli`` here: they keep their own stored label.
-SURFACE_GROUPS = {name: group for group in (frozenset({label, SURFACES[label]}) for label in STORED_AS_LOCAL)
-                  for name in group}
+# Policy labels and their agent surface for one conversation, keyed by any of the names: ``--source gui``,
+# ``--source wing`` and ``--source desktop`` are the same rows (both labels store created_source=desktop).
+# One group per surface, so two labels on one surface never overwrite each other's group. ``tool`` and
+# ``oneshot`` are not aliases of ``cli`` here: they keep their own stored label.
+SURFACE_GROUPS = {name: group for group in (
+    frozenset({surface, *(label for label in STORED_AS_LOCAL if SURFACES[label] == surface)})
+    for surface in {SURFACES[label] for label in STORED_AS_LOCAL}) for name in group}
 
 
 def _refuse(field, detail=None):
@@ -234,6 +238,13 @@ class LocalSessionPolicy:
         from agent.session_client_env import client_env_scope
         rules = None if self.client_env_rules_json is None else json.loads(self.client_env_rules_json)
         return client_env_scope(self.client_env(), local=not self.client_env_remote, rules=rules)
+
+    @property
+    def agent_platform(self):
+        """The platform the session's AIAgent runs as: its surface, except Wing, whose prompt carries its own
+        platform hint (``platform_hints.wing``). Display, streaming and tool settings keep reading ``platform``."""
+        from agent.session_source import WING_SOURCE
+        return WING_SOURCE if self.source == WING_SOURCE else self.platform
 
     def config(self, authority=None, *, secrets=True):
         return self.effective(authority, secrets=secrets)[0]
@@ -812,6 +823,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
     """Validate explicit toolsets and return the session's enabled toolset set. Without a pick, a
     *coding_posture* session runs ``focus_toolsets`` instead of the profile default while the profile
     stays on ``focus``; the gateway decides it, never the client."""
+    from agent.session_source import WING_SOURCE
     from tools.toolsets import _get_platform_tools, enabled_mcp_server_names
     from hermes_cli.toolset_validation import saved_toolset_resolver
     from tools.toolsets import validate_toolset
@@ -861,7 +873,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         effective = {t for name in enabled for t in resolve_toolset(name)}
         if not requested <= effective:
             _refuse('toolsets', f"not available on this surface: {', '.join(sorted(requested - effective))}")
-    if explicit is None and source in {'tui', 'gui'}:
+    if explicit is None and source in {'tui', 'gui', WING_SOURCE}:
         # Same surface toolsets as the native TUI factory, without its env inference.
         enabled |= client_surface_toolsets(config, desktop=source == 'gui')
     if safe_mode:
@@ -1221,7 +1233,7 @@ _POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy))
 _REQUIRED_POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy)
                                     if field.default is MISSING and field.default_factory is MISSING)
 # The creation label a peer-refreshed ``local`` receipt came from, read back from the platform it kept.
-_LABEL_FOR_PLATFORM = {SURFACES[label]: label for label in STORED_AS_LOCAL}
+_LABEL_FOR_PLATFORM = {SURFACES[label]: label for label in STORED_AS_LOCAL - {'wing'}}  # desktop -> gui
 _ADOPTED_KEY_SETS: set = set()
 
 

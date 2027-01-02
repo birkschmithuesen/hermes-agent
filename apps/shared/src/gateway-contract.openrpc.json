@@ -9961,6 +9961,7 @@
               "cli",
               "tui",
               "gui",
+              "wing",
               "acp",
               "tool",
               "oneshot"
@@ -22676,6 +22677,21 @@
             ],
             "default": null,
             "title": "Replay Paging"
+          },
+          "session_sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Sources"
           }
         },
         "required": [
